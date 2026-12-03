@@ -1,0 +1,12 @@
+.env
+.env.local
+*.log
+.DS_Store
+/coverage.out
+/bin/
+/tmp/
+/web/.next/
+/web/node_modules/
+/web/tsconfig.tsbuildinfo
+/web/test-results/
+/web/playwright-report/
