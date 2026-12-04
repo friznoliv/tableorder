@@ -36,6 +36,9 @@ async function forward(request: NextRequest, path: string[]) {
 
   const headers = new Headers({ Accept: "application/json" });
   const access = request.cookies.get(sessionCookie)?.value;
+  if (route === "auth/me" && !access && !request.cookies.has(refreshCookie)) {
+    return NextResponse.json(null, { headers: { "Cache-Control": "no-store" } });
+  }
   if (access) headers.set("Authorization", `Bearer ${access}`);
   const refresh = route === "auth/refresh" || route === "auth/logout";
   const declaredLength = Number(request.headers.get("content-length"));

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/url"
 	"sort"
 	"time"
 
@@ -174,13 +173,15 @@ func Order(ctx context.Context, cfg Config) (Service, error) {
 			platform.Fail(w, err)
 			return
 		}
+		lookupCtx, stop := context.WithTimeout(r.Context(), 3*time.Second)
+		defer stop()
 		if input.Mode == "dine_in" {
 			if _, err := uuid.Parse(input.ReservationID); err != nil {
 				platform.Fail(w, platform.Problem(400, "Выберите подтверждённую бронь"))
 				return
 			}
-			err := cfg.Client.Call(r.Context(), "booking", "GET",
-				"/internal/reservation/"+input.ReservationID+"?user="+url.QueryEscape(claims.Subject), nil, nil)
+			err := cfg.RPC.Invoke(lookupCtx, "Booking", "AttachReservation",
+				map[string]string{"id": input.ReservationID, "user": claims.Subject}, nil)
 			if err != nil {
 				platform.Fail(w, err)
 				return
@@ -194,7 +195,7 @@ func Order(ctx context.Context, cfg Config) (Service, error) {
 			ids = append(ids, line.DishID)
 		}
 		var dishes map[string]Dish
-		err := cfg.Client.Call(r.Context(), "menu", "POST", "/internal/dishes", map[string][]string{"ids": ids}, &dishes)
+		err := cfg.RPC.Invoke(lookupCtx, "Menu", "GetDishes", map[string][]string{"ids": ids}, &dishes)
 		if err != nil {
 			platform.Fail(w, err)
 			return

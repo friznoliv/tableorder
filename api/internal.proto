@@ -1,0 +1,16 @@
+syntax = "proto3";
+
+package tableorder.internal.v1;
+
+import "google/protobuf/struct.proto";
+
+service Menu {
+  // Request: {"ids": [dish UUID, ...]}. Response: dish records keyed by UUID.
+  rpc GetDishes(google.protobuf.Struct) returns (google.protobuf.Struct);
+}
+
+service Booking {
+  // Request: {"id": reservation UUID, "user": guest UUID}.
+  // Response: the guest's confirmed reservation, or NOT_FOUND.
+  rpc AttachReservation(google.protobuf.Struct) returns (google.protobuf.Struct);
+}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/friznoliv/tableorder/internal/platform"
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 type Table struct {
@@ -260,17 +261,19 @@ func Booking(ctx context.Context, cfg Config) (Service, error) {
 		})
 		respond(w, 204, nil, err)
 	})
-	svc.Mux.HandleFunc("GET /internal/reservation/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if !cfg.Auth.Trusted(w, r) {
-			return
-		}
-		state, err := db.Read(r.Context())
-		res, found := state.Reservations[r.PathValue("id")]
-		if err == nil && (!found || res.Status != "confirmed" || res.UserID != r.URL.Query().Get("user")) {
-			err = noRecord("Запрос на бронь")
-		}
-		respond(w, 200, res, err)
-	})
+	svc.Handler = platform.RPCHandler(svc.Mux, "Booking", "AttachReservation", cfg.Auth.Internal,
+		func(ctx context.Context, input *structpb.Struct) (*structpb.Struct, error) {
+			state, err := db.Read(ctx)
+			if err != nil {
+				return nil, err
+			}
+			res, found := state.Reservations[input.Fields["id"].GetStringValue()]
+			if !found || res.Status != "confirmed" || res.UserID != input.Fields["user"].GetStringValue() {
+				return nil, noRecord("Запрос на бронь")
+			}
+			return platform.Struct(res)
+		})
+
 	svc.Mux.HandleFunc("GET /v1/booking/tables", func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := cfg.Auth.Require(w, r, "admin", "manager"); !ok {
 			return

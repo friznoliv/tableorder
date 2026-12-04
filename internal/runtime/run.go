@@ -49,6 +49,10 @@ func Run(parent context.Context) error {
 		auth.Internal = env("INTERNAL_KEY", "tableorder-development-internal-local-only")
 		webhookKey = env("WEBHOOK_SECRET", "tableorder-development-webhook-local-only")
 	}
+	if !demo && (strings.HasPrefix(string(auth.Secret), "tableorder-development-") ||
+		strings.HasPrefix(auth.Internal, "tableorder-development-") || strings.HasPrefix(webhookKey, "tableorder-development-")) {
+		return fmt.Errorf("development keys are available only in DEMO_MODE")
+	}
 	if len(auth.Secret) < 32 || len(auth.Internal) < 24 || len(webhookKey) < 24 {
 		return fmt.Errorf("configure independent JWT_SECRET, INTERNAL_KEY and WEBHOOK_SECRET")
 	}
@@ -70,8 +74,13 @@ func Run(parent context.Context) error {
 		}
 		urls[name] = env(strings.ToUpper(name)+"_URL", defaultURL)
 	}
+	rpc, err := platform.NewRPC(urls, auth.Internal)
+	if err != nil {
+		return err
+	}
+	defer rpc.Close()
 	cfg := services.Config{
-		Auth: auth, Client: platform.NewClient(urls, auth.Internal), Demo: demo,
+		Auth: auth, Client: platform.NewClient(urls, auth.Internal), RPC: rpc, Demo: demo,
 		WebhookKey: webhookKey, Location: location,
 		Origins:    split(env("WEB_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")),
 		AdminEmail: os.Getenv("ADMIN_EMAIL"), AdminPass: os.Getenv("ADMIN_PASSWORD"),
@@ -114,7 +123,7 @@ func Run(parent context.Context) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", name, err)
 		}
-		server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 75 * time.Second}
+		server := &http.Server{Handler: handler, Protocols: platform.Protocols(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 75 * time.Second}
 		servers = append(servers, server)
 		go func() {
 			slog.Info("service listening", "service", name, "address", l.Addr().String())
@@ -152,7 +161,7 @@ func Run(parent context.Context) error {
 			if mode == "all" {
 				address = fmt.Sprintf("127.0.0.1:%d", ports[name])
 			}
-			if err := listen(name, address, service.Mux); err != nil {
+			if err := listen(name, address, service.Handler); err != nil {
 				return err
 			}
 			if service.Consume != nil {

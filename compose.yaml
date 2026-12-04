@@ -1,0 +1,176 @@
+name: tableorder
+
+x-app-env: &app-env
+  DEMO_MODE: ${DEMO_MODE:-true}
+  LISTEN_ADDR: ":8080"
+  JWT_SECRET: ${JWT_SECRET:-tableorder-development-jwt-local-only}
+  INTERNAL_KEY: ${INTERNAL_KEY:-tableorder-development-internal-local-only}
+  WEBHOOK_SECRET: ${WEBHOOK_SECRET:-tableorder-development-webhook-local-only}
+  ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+  ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+  COOK_EMAIL: ${COOK_EMAIL:-}
+  COOK_PASSWORD: ${COOK_PASSWORD:-}
+  RESTAURANT_TZ: ${RESTAURANT_TZ:-Asia/Yekaterinburg}
+  WEB_ORIGINS: ${WEB_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+  KAFKA_BROKERS: kafka:9092
+  REDIS_URL: redis://redis:6379/0
+
+x-app: &app
+  image: tableorder-backend:local
+  build: .
+  restart: unless-stopped
+  depends_on:
+    postgres: {condition: service_healthy}
+    kafka: {condition: service_healthy}
+    redis: {condition: service_healthy}
+  healthcheck:
+    test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/readyz"]
+    interval: 5s
+    timeout: 2s
+    retries: 12
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tableorder-local}
+      POSTGRES_DB: postgres
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/init-databases.sh:/docker-entrypoint-initdb.d/10-tableorder.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d tableorder_analytics"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 2s
+      retries: 15
+
+  kafka:
+    image: apache/kafka:3.9.1
+    environment:
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'true'
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: "-Xmx480m -Xms256m"
+    volumes: [kafkadata:/var/lib/kafka/data]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  identity:
+    <<: *app
+    environment:
+      <<: *app-env
+      SERVICE: identity
+      DATABASE_URL: postgres://identity:${POSTGRES_PASSWORD:-tableorder-local}@postgres:5432/tableorder_identity?sslmode=disable
+  menu:
+    <<: *app
+    environment:
+      <<: *app-env
+      SERVICE: menu
+      DATABASE_URL: postgres://menu:${POSTGRES_PASSWORD:-tableorder-local}@postgres:5432/tableorder_menu?sslmode=disable
+  booking:
+    <<: *app
+    environment:
+      <<: *app-env
+      SERVICE: booking
+      DATABASE_URL: postgres://booking:${POSTGRES_PASSWORD:-tableorder-local}@postgres:5432/tableorder_booking?sslmode=disable
+  order:
+    <<: *app
+    environment:
+      <<: *app-env
+      SERVICE: order
+      DATABASE_URL: postgres://order:${POSTGRES_PASSWORD:-tableorder-local}@postgres:5432/tableorder_order?sslmode=disable
+  payment:
+    <<: *app
+    environment:
+      <<: *app-env
+      SERVICE: payment
+      DATABASE_URL: postgres://payment:${POSTGRES_PASSWORD:-tableorder-local}@postgres:5432/tableorder_payment?sslmode=disable
+  kitchen:
+    <<: *app
+    environment:
+      <<: *app-env
+      SERVICE: kitchen
+      DATABASE_URL: postgres://kitchen:${POSTGRES_PASSWORD:-tableorder-local}@postgres:5432/tableorder_kitchen?sslmode=disable
+  notification:
+    <<: *app
+    environment:
+      <<: *app-env
+      SERVICE: notification
+      DATABASE_URL: postgres://notification:${POSTGRES_PASSWORD:-tableorder-local}@postgres:5432/tableorder_notification?sslmode=disable
+  loyalty:
+    <<: *app
+    environment:
+      <<: *app-env
+      SERVICE: loyalty
+      DATABASE_URL: postgres://loyalty:${POSTGRES_PASSWORD:-tableorder-local}@postgres:5432/tableorder_loyalty?sslmode=disable
+  analytics:
+    <<: *app
+    environment:
+      <<: *app-env
+      SERVICE: analytics
+      DATABASE_URL: postgres://analytics:${POSTGRES_PASSWORD:-tableorder-local}@postgres:5432/tableorder_analytics?sslmode=disable
+
+  gateway:
+    <<: *app
+    environment:
+      <<: *app-env
+      SERVICE: gateway
+    depends_on:
+      menu: {condition: service_healthy}
+      identity: {condition: service_healthy}
+    ports: ["127.0.0.1:${API_PORT:-8080}:8080"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 2s
+      retries: 12
+
+  web:
+    build:
+      context: ./web
+      args:
+        NEXT_PUBLIC_WS_URL: ${WS_PUBLIC_URL:-}
+        NEXT_PUBLIC_DEMO_MODE: ${DEMO_MODE:-true}
+        NEXT_PUBLIC_RESTAURANT_TZ: ${RESTAURANT_TZ:-Asia/Yekaterinburg}
+    environment:
+      GATEWAY_URL: http://gateway:8080
+    depends_on:
+      gateway: {condition: service_healthy}
+    ports: ["127.0.0.1:${WEB_PORT:-3000}:3000"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:3000/"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+volumes:
+  pgdata:
+  redisdata:
+  kafkadata:

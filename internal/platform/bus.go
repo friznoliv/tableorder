@@ -77,10 +77,16 @@ func (b *Bus) Subscribe(ctx context.Context, service string, topics []string, co
 }
 
 func (b *Bus) consumeKafka(ctx context.Context, service, topic string, consume Consumer) {
+	// Joining before topic creation can leave a group with an empty assignment.
+	for !b.topicReady(ctx, topic) {
+		if !Until(ctx, 600*time.Millisecond) {
+			return
+		}
+	}
 	reader := kafka.NewReader(kafka.ReaderConfig{
 		Brokers: b.brokers, Topic: topic, GroupID: "tableorder-" + service + "-" + topic,
 		MinBytes: 1, MaxBytes: 4 << 20, MaxWait: 200 * time.Millisecond,
-		StartOffset: kafka.FirstOffset,
+		StartOffset: kafka.FirstOffset, WatchPartitionChanges: true, PartitionWatchInterval: 2 * time.Second,
 	})
 	defer reader.Close()
 	for ctx.Err() == nil {
@@ -103,6 +109,29 @@ func (b *Bus) consumeKafka(ctx context.Context, service, topic string, consume C
 			}
 		}
 	}
+}
+
+func (b *Bus) topicReady(ctx context.Context, topic string) bool {
+	for _, address := range b.brokers {
+		deadline, cancel := context.WithTimeout(ctx, 2*time.Second)
+		conn, err := kafka.DialContext(deadline, "tcp", address)
+		if err == nil {
+			_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+			partitions, err := conn.ReadPartitions(topic)
+			conn.Close()
+			cancel()
+			if err == nil && len(partitions) > 0 {
+				for _, partition := range partitions {
+					if partition.Leader.ID >= 0 && partition.Leader.Host != "" {
+						return true
+					}
+				}
+			}
+			continue
+		}
+		cancel()
+	}
+	return false
 }
 
 func (b *Bus) handleKafka(ctx context.Context, service, topic string, message kafka.Message, consume Consumer) bool {

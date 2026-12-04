@@ -13,6 +13,7 @@ import (
 type Config struct {
 	Auth       platform.Auth
 	Client     platform.Client
+	RPC        *platform.RPC
 	DSN        string
 	Redis      *redis.Client
 	Demo       bool
@@ -27,6 +28,7 @@ type Config struct {
 
 type Service struct {
 	Mux     *http.ServeMux
+	Handler http.Handler
 	Topics  []string
 	Consume platform.Consumer
 	Flush   func(context.Context, func(context.Context, platform.Event) error) error
@@ -57,7 +59,7 @@ func setup[T any](ctx context.Context, cfg Config, data T) (Service, *platform.S
 		}
 		platform.JSON(w, 200, map[string]string{"status": "ready"})
 	})
-	return Service{Mux: mux, Flush: db.Flush, Close: db.Close}, db, nil
+	return Service{Mux: mux, Handler: mux, Flush: db.Flush, Close: db.Close}, db, nil
 }
 
 func respond(w http.ResponseWriter, status int, value any, err error) {

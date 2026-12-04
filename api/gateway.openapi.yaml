@@ -1,0 +1,550 @@
+openapi: 3.1.0
+info:
+  title: TableOrder Gateway
+  version: 1.0.0
+  description: REST-контракт гостевой части и рабочих экранов. Все суммы передаются в копейках.
+servers:
+  - url: http://127.0.0.1:8080
+security:
+  - bearer: []
+tags:
+  - name: Identity
+  - name: Menu
+  - name: Booking
+  - name: Order
+  - name: Payment
+  - name: Kitchen
+  - name: Extensions
+paths:
+  /healthz:
+    get:
+      operationId: gatewayHealth
+      security: []
+      responses:
+        '200': {description: Gateway запущен}
+  /metrics:
+    get:
+      operationId: gatewayMetrics
+      security: []
+      responses:
+        '200': {description: Счётчики Prometheus}
+  /v1/auth/register:
+    post:
+      tags: [Identity]
+      operationId: register
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/Credentials'}
+                - type: object
+                  required: [name]
+                  properties:
+                    name: {type: string, minLength: 2}
+      responses:
+        '201': {$ref: '#/components/responses/Session'}
+        '409': {description: Email уже зарегистрирован}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/auth/login:
+    post:
+      tags: [Identity]
+      operationId: login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Credentials'}
+      responses:
+        '200': {$ref: '#/components/responses/Session'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/auth/refresh:
+    post:
+      tags: [Identity]
+      operationId: refresh
+      security: []
+      requestBody: {$ref: '#/components/requestBodies/Refresh'}
+      responses:
+        '200': {$ref: '#/components/responses/Session'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/auth/logout:
+    post:
+      tags: [Identity]
+      operationId: logout
+      security: []
+      requestBody: {$ref: '#/components/requestBodies/Refresh'}
+      responses:
+        '204': {description: Сеанс обновления закрыт}
+  /v1/auth/me:
+    get:
+      tags: [Identity]
+      operationId: account
+      responses:
+        '200': {description: Профиль гостя или сотрудника}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/identity/users:
+    get:
+      tags: [Identity]
+      operationId: users
+      responses:
+        '200': {description: Пользователи. Доступ администратора}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/identity/users/{id}:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    patch:
+      tags: [Identity]
+      operationId: changeRole
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role: {type: string, enum: [guest, cook, manager, admin]}
+      responses:
+        '200': {description: Роль изменена}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/menu/categories:
+    get:
+      tags: [Menu]
+      operationId: categories
+      security: []
+      responses:
+        '200': {description: Категории меню}
+  /v1/menu/dishes:
+    get:
+      tags: [Menu]
+      operationId: dishes
+      security: []
+      parameters:
+        - {name: search, in: query, schema: {type: string}}
+        - {name: category, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: Доступные блюда
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Dish'}
+  /v1/menu/admin/dishes:
+    get:
+      tags: [Menu]
+      operationId: manageDishes
+      responses:
+        '200': {description: Все блюда для администратора и менеджера}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      tags: [Menu]
+      operationId: addDish
+      requestBody: {$ref: '#/components/requestBodies/Dish'}
+      responses:
+        '201': {description: Блюдо добавлено}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/menu/admin/dishes/{id}:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    put:
+      tags: [Menu]
+      operationId: updateDish
+      requestBody: {$ref: '#/components/requestBodies/Dish'}
+      responses:
+        '200': {description: Блюдо сохранено}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      tags: [Menu]
+      operationId: deleteDish
+      responses:
+        '204': {description: Блюдо удалено}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/reservations/availability:
+    get:
+      tags: [Booking]
+      operationId: availableTables
+      security:
+        - {}
+        - bearer: []
+      parameters:
+        - {name: date, in: query, required: true, schema: {type: string, format: date}}
+        - {name: guests, in: query, required: true, schema: {type: integer, minimum: 1, maximum: 12}}
+        - {name: reservation_id, in: query, schema: {type: string, format: uuid}, description: Исключить собственную бронь из проверки при редактировании}
+      responses:
+        '200': {description: Список времён с подходящими столиками}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/reservations:
+    get:
+      tags: [Booking]
+      operationId: reservations
+      responses:
+        '200': {description: Свои брони гостя или все брони персонала}
+    post:
+      tags: [Booking]
+      operationId: createReservation
+      requestBody: {$ref: '#/components/requestBodies/Reservation'}
+      responses:
+        '201': {description: Бронь подтверждена}
+        '409': {description: Столик занят или недостаточно мест}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/reservations/{id}:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    patch:
+      tags: [Booking]
+      operationId: updateReservation
+      requestBody: {$ref: '#/components/requestBodies/Reservation'}
+      responses:
+        '200': {description: Бронь изменена}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      tags: [Booking]
+      operationId: cancelReservation
+      responses:
+        '204': {description: Бронь отменена}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/booking/tables:
+    get:
+      tags: [Booking]
+      operationId: manageTables
+      responses:
+        '200': {description: Залы, столики, вместимость и доступность}
+    post:
+      tags: [Booking]
+      operationId: addTable
+      requestBody: {$ref: '#/components/requestBodies/Table'}
+      responses:
+        '201': {description: Столик создан}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/booking/tables/{id}:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    put:
+      tags: [Booking]
+      operationId: editTable
+      requestBody: {$ref: '#/components/requestBodies/Table'}
+      responses:
+        '200': {description: Столик обновлён}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/cart:
+    get:
+      tags: [Order]
+      operationId: getCart
+      responses:
+        '200': {description: Корзина гостя}
+    put:
+      tags: [Order]
+      operationId: setCart
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Lines'}
+      responses:
+        '200': {description: Корзина сохранена}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/orders:
+    get:
+      tags: [Order]
+      operationId: orders
+      responses:
+        '200': {description: История заказов с учётом роли}
+    post:
+      tags: [Order]
+      operationId: createOrder
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items, mode]
+              properties:
+                items: {$ref: '#/components/schemas/Lines'}
+                mode: {type: string, enum: [pickup, dine_in]}
+                reservation_id: {type: string, description: UUID подтверждённой брони для dine_in}
+      responses:
+        '201': {description: Заказ сформирован по актуальным ценам}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/orders/{id}:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    get:
+      tags: [Order]
+      operationId: order
+      responses:
+        '200': {description: Заказ с позициями, суммой и историей}
+        default: {$ref: '#/components/responses/Error'}
+    patch:
+      tags: [Order]
+      operationId: changeOrderStatus
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: {type: string, enum: [cancelled, served, closed]}
+      responses:
+        '200': {description: Заказ переведён в новый статус}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/ws/orders/{id}:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    get:
+      tags: [Order]
+      operationId: streamOrder
+      description: WebSocket. Первый JSON-кадр содержит текущий заказ, следующие кадры отправляются при изменении статуса заказа или оплаты.
+      responses:
+        '101': {description: WebSocket подключен}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/payments:
+    post:
+      tags: [Payment]
+      operationId: startPayment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [order_id]
+              properties:
+                order_id: {type: string, format: uuid}
+      responses:
+        '200': {description: Текущая или новая попытка оплаты}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/payments/{id}/demo:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    post:
+      tags: [Payment]
+      operationId: demoPayment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [result]
+              properties:
+                result: {type: string, enum: [succeeded, failed]}
+      responses:
+        '204': {description: Тестовый провайдер передал результат}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/payments/webhook:
+    post:
+      tags: [Payment]
+      operationId: paymentWebhook
+      security: []
+      parameters:
+        - name: X-TableOrder-Signature
+          in: header
+          required: true
+          schema: {type: string}
+          description: t=unix_seconds,v1=hex_HMAC_SHA256. Подписывается строка timestamp с точкой и исходным телом запроса.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, payment_id, amount, result]
+              properties:
+                id: {type: string}
+                payment_id: {type: string, format: uuid}
+                amount: {type: integer}
+                result: {type: string, enum: [succeeded, failed]}
+      responses:
+        '204': {description: Событие принято или ранее обработано}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/kitchen/tickets:
+    get:
+      tags: [Kitchen]
+      operationId: kitchenQueue
+      responses:
+        '200': {description: Очередь кухни}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/kitchen/tickets/{id}:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    patch:
+      tags: [Kitchen]
+      operationId: kitchenProgress
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: {type: string, enum: [start, prepare]}
+                dish_id: {type: string, format: uuid}
+      responses:
+        '200': {description: Тикет обновлён}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/notifications:
+    get:
+      tags: [Extensions]
+      operationId: notifications
+      responses:
+        '200': {description: История уведомлений}
+  /v1/notifications/{id}:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    patch:
+      tags: [Extensions]
+      operationId: markNotification
+      responses:
+        '204': {description: Уведомление прочитано}
+  /v1/loyalty:
+    get:
+      tags: [Extensions]
+      operationId: loyalty
+      responses:
+        '200': {description: Баланс бонусных баллов}
+  /v1/reviews:
+    get:
+      tags: [Extensions]
+      operationId: reviews
+      security:
+        - {}
+        - bearer: []
+      parameters:
+        - {name: dish_id, in: query, schema: {type: string, format: uuid}}
+        - {name: all, in: query, schema: {type: boolean}, description: Все статусы для персонала}
+      responses:
+        '200': {description: Отзывы}
+    post:
+      tags: [Extensions]
+      operationId: addReview
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [order_id, dish_id, stars, text]
+              properties:
+                order_id: {type: string, format: uuid}
+                dish_id: {type: string, format: uuid}
+                stars: {type: integer, minimum: 1, maximum: 5}
+                text: {type: string}
+      responses:
+        '201': {description: Отзыв отправлен на модерацию}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/reviews/{id}:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    patch:
+      tags: [Extensions]
+      operationId: moderateReview
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: {type: string, enum: [approved, rejected]}
+      responses:
+        '204': {description: Решение сохранено}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/analytics/summary:
+    get:
+      tags: [Extensions]
+      operationId: analytics
+      responses:
+        '200': {description: Число завершённых заказов, выручка, брони и популярность блюд}
+        default: {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes:
+    bearer: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    ID: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+  schemas:
+    Credentials:
+      type: object
+      required: [email, password]
+      properties:
+        email: {type: string, format: email}
+        password: {type: string, minLength: 8, maxLength: 72}
+    Dish:
+      type: object
+      required: [name, category, price, minutes, available]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        description: {type: string}
+        category: {type: string, enum: [Закуски, Горячее, Десерты, Напитки]}
+        price: {type: integer, minimum: 100}
+        minutes: {type: integer, minimum: 1, maximum: 180}
+        available: {type: boolean}
+        image: {type: string, enum: ["", pasta, burrata, tart, lemonade]}
+    Lines:
+      type: array
+      maxItems: 24
+      items:
+        type: object
+        required: [dish_id, quantity]
+        properties:
+          dish_id: {type: string, format: uuid}
+          quantity: {type: integer, minimum: 1, maximum: 20}
+  requestBodies:
+    Refresh:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [refresh_token]
+            properties:
+              refresh_token: {type: string}
+    Dish:
+      required: true
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Dish'}
+    Reservation:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [date, time, guests]
+            properties:
+              table_id: {type: string, format: uuid}
+              date: {type: string, format: date}
+              time: {type: string, enum: ['12:00', '14:00', '16:00', '18:00', '20:00', '22:00']}
+              guests: {type: integer, minimum: 1, maximum: 12}
+    Table:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [name, hall, capacity, active]
+            properties:
+              name: {type: string}
+              hall: {type: string}
+              capacity: {type: integer, minimum: 1, maximum: 12}
+              active: {type: boolean}
+  responses:
+    Session:
+      description: Выдана сессия
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [user, access_token, refresh_token]
+            properties:
+              user: {type: object}
+              access_token: {type: string}
+              refresh_token: {type: string}
+    Error:
+      description: Ошибка запроса или сервиса
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error: {type: string}

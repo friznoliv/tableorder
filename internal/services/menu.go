@@ -6,10 +6,11 @@ import (
 	"net/http"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/friznoliv/tableorder/internal/platform"
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 type Dish struct {
@@ -65,15 +66,20 @@ func Menu(ctx context.Context, cfg Config) (Service, error) {
 	list := func(w http.ResponseWriter, r *http.Request, all bool) {
 		query, category := r.URL.Query().Get("search"), r.URL.Query().Get("category")
 		// Only the common unfiltered catalog is cached.
-		if cfg.Redis != nil && query == "" && category == "" && !all {
-			if cached, err := cfg.Redis.Get(r.Context(), "tableorder:menu:public").Bytes(); err == nil {
+		cache := cfg.Redis != nil && query == "" && category == "" && !all
+		if cache {
+			if cached, err := cfg.Redis.HGet(r.Context(), menuCacheKey, "body").Bytes(); err == nil {
 				w.Header().Set("Content-Type", "application/json; charset=utf-8")
 				_, _ = w.Write(cached)
 				return
 			}
 		}
 		state, err := db.Read(r.Context())
-		respond(w, 200, filterMenu(state, category, query, all), err)
+		dishes := filterMenu(state, category, query, all)
+		if cache && err == nil {
+			saveMenu(r.Context(), cfg.Redis, state.Version, dishes)
+		}
+		respond(w, 200, dishes, err)
 	}
 	svc.Mux.HandleFunc("GET /v1/menu/dishes", func(w http.ResponseWriter, r *http.Request) { list(w, r, false) })
 	svc.Mux.HandleFunc("GET /v1/menu/admin/dishes", func(w http.ResponseWriter, r *http.Request) {
@@ -81,25 +87,28 @@ func Menu(ctx context.Context, cfg Config) (Service, error) {
 			list(w, r, true)
 		}
 	})
-	svc.Mux.HandleFunc("POST /internal/dishes", func(w http.ResponseWriter, r *http.Request) {
-		if !cfg.Auth.Trusted(w, r) {
-			return
-		}
-		var input struct {
-			IDs []string `json:"ids"`
-		}
-		if !platform.Decode(w, r, &input) {
-			return
-		}
-		state, err := db.Read(r.Context())
-		dishes := map[string]Dish{}
-		for _, id := range input.IDs {
-			if dish, found := state.Dishes[id]; found {
-				dishes[id] = dish
+	svc.Handler = platform.RPCHandler(svc.Mux, "Menu", "GetDishes", cfg.Auth.Internal,
+		func(ctx context.Context, input *structpb.Struct) (*structpb.Struct, error) {
+			var ids []string
+			for _, value := range input.Fields["ids"].GetListValue().GetValues() {
+				ids = append(ids, value.GetStringValue())
 			}
-		}
-		respond(w, 200, dishes, err)
-	})
+			if len(ids) == 0 || len(ids) > 24 {
+				return nil, platform.Problem(400, "Укажите блюда")
+			}
+			state, err := db.Read(ctx)
+			if err != nil {
+				return nil, err
+			}
+			dishes := map[string]Dish{}
+			for _, id := range ids {
+				if dish, found := state.Dishes[id]; found {
+					dishes[id] = dish
+				}
+			}
+			return platform.Struct(dishes)
+		})
+
 	upsert := func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := cfg.Auth.Require(w, r, "admin", "manager"); !ok {
 			return
@@ -166,16 +175,30 @@ func Menu(ctx context.Context, cfg Config) (Service, error) {
 	return svc, nil
 }
 
+const menuCacheKey = "tableorder:menu:public"
+
+var setMenuCache = redis.NewScript(`
+	local current = redis.call("HGET", KEYS[1], "version")
+	if not current or tonumber(ARGV[1]) >= tonumber(current) then
+		redis.call("HSET", KEYS[1], "version", ARGV[1], "body", ARGV[2])
+		redis.call("EXPIRE", KEYS[1], ARGV[3])
+	end
+	return 1
+`)
+
+func saveMenu(ctx context.Context, cache *redis.Client, version int, dishes []Dish) {
+	raw, err := json.Marshal(dishes)
+	if err == nil {
+		_ = setMenuCache.Run(ctx, cache, []string{menuCacheKey}, version, raw, 30).Err()
+	}
+}
+
 func refreshMenu(ctx context.Context, cfg Config, db *platform.Store[menuState]) {
 	if cfg.Redis == nil {
 		return
 	}
 	state, err := db.Read(ctx)
-	if err != nil {
-		return
-	}
-	raw, err := json.Marshal(filterMenu(state, "", "", false))
 	if err == nil {
-		_ = cfg.Redis.Set(ctx, "tableorder:menu:public", raw, 30*time.Second).Err()
+		saveMenu(ctx, cfg.Redis, state.Version, filterMenu(state, "", "", false))
 	}
 }
